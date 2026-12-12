@@ -228,6 +228,7 @@ async function init() {
   renderPlaylists();
   refreshSaveButton();
   updateShuffleButton();
+  bindHostBridge();
   initAmbient();
   initPlaceholder();
   await Promise.all([loadSources(), loadSettings()]);
@@ -412,20 +413,18 @@ function bindGlobalEvents() {
   });
 
   const audio = $("#audio");
-  audio.addEventListener("timeupdate", () => {
-    progressTick = { time: audio.currentTime, at: Date.now() };
-    updatePlayerProgress();
-  });
   audio.addEventListener("loadedmetadata", updatePlayerProgress);
   audio.addEventListener("play", () => {
     $("#playerToggle").replaceChildren(icon("pause"));
     $("#playerToggle").setAttribute("aria-label", "暂停");
     document.body.classList.add("is-playing");
+    pushHostState(true);
   });
   audio.addEventListener("pause", () => {
     $("#playerToggle").replaceChildren(icon("play"));
     $("#playerToggle").setAttribute("aria-label", "播放");
     document.body.classList.remove("is-playing");
+    pushHostState(true);
   });
   audio.addEventListener("ended", () => {
     $("#playerToggle").replaceChildren(icon("play"));
@@ -434,6 +433,11 @@ function bindGlobalEvents() {
   });
   audio.addEventListener("error", () => {
     if (state.playing) autoRecover("播放源坏了");
+  });
+  audio.addEventListener("timeupdate", () => {
+    progressTick = { time: audio.currentTime, at: Date.now() };
+    updatePlayerProgress();
+    pushHostState();
   });
 
   document.addEventListener("keydown", (event) => {
@@ -1838,6 +1842,7 @@ function toggleShuffle() {
   state.shuffle = !state.shuffle;
   localStorage.setItem(SHUFFLE_KEY, state.shuffle ? "1" : "0");
   updateShuffleButton();
+  pushHostState(true);
   toast(
     state.shuffle ? "随机播放已开" : "随机播放已关",
     state.shuffle ? "下一批队列会打乱顺序" : "按歌单原顺序播",
@@ -1974,6 +1979,7 @@ async function startPreview(track) {
   $("#playerBadge").textContent = "试听";
   $("#player").hidden = false;
   document.body.classList.add("player-open");
+  pushHostState(true);
   audio.src = `api/preview/${encodeURIComponent(track.uid)}`;
   try {
     await audio.play();
@@ -2027,6 +2033,66 @@ function updatePlayerProgress() {
   $("#playerTotal").textContent = duration ? fmtDuration(duration) : "--:--";
   if (duration > 0) $("#playerSeek").value = String(Math.round((current / duration) * 1000));
   syncLyrics(current);
+}
+
+/* ---------- 宿主联动（被工作台 iframe 嵌入时，把播放状态推给父窗口） ---------- */
+
+let lastHostPush = 0;
+
+function isEmbedded() {
+  try {
+    return window.parent && window.parent !== window;
+  } catch {
+    return false;
+  }
+}
+
+function pushHostState(force = false) {
+  if (!isEmbedded()) return;
+  const now = Date.now();
+  if (!force && now - lastHostPush < 700) return;
+  lastHostPush = now;
+  const audio = $("#audio");
+  const playing = state.playing;
+  const payload = {
+    type: "musicdock:state",
+    hasTrack: !!playing,
+    title: playing?.title || "",
+    artist: playing?.artist_text || "",
+    cover: playing?.cover_url || "",
+    playing: !!playing && !!audio && !audio.paused,
+    shuffle: !!state.shuffle,
+    position: audio ? Math.round(audio.currentTime || 0) : 0,
+    duration: audio && Number.isFinite(audio.duration) ? Math.round(audio.duration) : 0,
+    queueLength: previewQueue.length,
+    queueIndex: previewCursor,
+  };
+  try {
+    window.parent.postMessage(payload, "*");
+  } catch {
+    /* 跨域宿主收不到就算了，本地播放不受影响 */
+  }
+}
+
+function bindHostBridge() {
+  if (!isEmbedded()) return;
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || typeof data !== "object") return;
+    if (event.source !== window.parent) return;
+    if (data.type === "musicdock:request-state") {
+      pushHostState(true);
+      return;
+    }
+    if (data.type !== "musicdock:command") return;
+    const action = data.action;
+    if (action === "toggle") togglePlayback();
+    else if (action === "prev") skipInQueue(-1);
+    else if (action === "next") skipInQueue(1);
+    else if (action === "shuffle") toggleShuffle();
+    pushHostState(true);
+  });
+  pushHostState(true);
 }
 
 function closePlayer() {
