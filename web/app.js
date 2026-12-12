@@ -31,6 +31,13 @@ const SOURCE_WEIGHT = {
   internetarchive: 3,
   "5sing": 2,
 };
+// 换源用的快源：网易云/酷我/QQ/5sing/酷狗，实测 0.8 秒内返回；
+// 海外源（audius/ccmixter/wikimedia/jamendo/fma）会把整轮搜索拖到 8 秒，
+// 歌与歌之间就是 8 秒冷场 —— 连续播放的命门。
+const FAST_SOURCES = ["netease", "kuwo", "qq", "5sing", "kugou"];
+// 预取：当前这首在放的时候，先把队列里下一首的可用备选源搜好放着，
+// 等它轮到时直接换源，歌与歌之间就没有等待了。
+const prefetchedSources = new Map();
 const LOW_PRIORITY_WORDS = ["伴奏", "翻唱", "原唱", "cover", "karaoke", "ktv", "纯音乐"];
 
 const state = {
@@ -1892,16 +1899,57 @@ function songKeyOf(track) {
 }
 
 async function findAlternativeSource(current) {
+  // 上一首播放期间已经把备选源预取好了，直接用，零等待
+  const ready = prefetchedSources.get(current.uid);
+  if (ready && !failedUids.has(ready.uid)) {
+    prefetchedSources.delete(current.uid);
+    return ready;
+  }
   const query = [current.title, current.artist_text].filter(Boolean).join(" ").trim();
   if (!query) return null;
+  const enabled = [...state.enabled];
+  const fast = enabled.filter((key) => FAST_SOURCES.includes(key));
+  const pick = (tracks) => tracks.filter((t) => t && t.uid && !failedUids.has(t.uid));
+  // 第一轮只打快源：实测 0.8 秒，能接上就立刻下一首，不给海外源拖时间
+  let fastTracks = [];
+  if (fast.length) {
+    fastTracks = pick(await searchTracks(query, fast));
+    // 优先同名同版本，别把《忘不掉的你》换成《忘不掉的你（钢琴版）》
+    const sameTitle = fastTracks.find((t) => normalizeMatch(t.title) === normalizeMatch(current.title));
+    if (sameTitle) return sameTitle;
+  }
+  // 快源里没有同名项 → 再跑全量找同名（这一步慢，但只发生在快源没覆盖的歌上）
+  if (enabled.length > fast.length) {
+    const all = pick(await searchTracks(query, enabled));
+    const sameTitle = all.find((t) => normalizeMatch(t.title) === normalizeMatch(current.title));
+    if (sameTitle) return sameTitle;
+  }
+  return fastTracks[0] || null;
+}
+
+async function searchTracks(query, sources) {
   const payload = await api(
-    `/api/search?q=${encodeURIComponent(query)}&sources=${encodeURIComponent([...state.enabled].join(","))}&limit=8`
+    `/api/search?q=${encodeURIComponent(query)}&sources=${encodeURIComponent(sources.join(","))}&limit=8`
   );
-  const tracks = Object.values(payload.results || {}).flatMap((r) => r.tracks || []);
-  const usable = tracks.filter((t) => t && t.uid && !failedUids.has(t.uid));
-  // 优先同名同版本，别把《忘不掉的你》换成《忘不掉的你（钢琴版）》
-  const sameTitle = usable.find((t) => normalizeMatch(t.title) === normalizeMatch(current.title));
-  return sameTitle || usable[0] || null;
+  return Object.values(payload.results || {}).flatMap((r) => r.tracks || []);
+}
+
+function prefetchNextSource() {
+  const next = previewQueue[previewCursor + 1];
+  if (!next || !next.uid) return;
+  if (prefetchedSources.has(next.uid) || failedUids.has(next.uid)) return;
+  const query = [next.title, next.artist_text].filter(Boolean).join(" ").trim();
+  if (!query) return;
+  const fast = [...state.enabled].filter((key) => FAST_SOURCES.includes(key));
+  if (!fast.length) return;
+  searchTracks(query, fast)
+    .then((tracks) => {
+      const usable = tracks.filter((t) => t && t.uid && !failedUids.has(t.uid));
+      const sameTitle = usable.find((t) => normalizeMatch(t.title) === normalizeMatch(next.title));
+      const candidate = sameTitle || usable[0];
+      if (candidate) prefetchedSources.set(next.uid, candidate);
+    })
+    .catch(() => {});
 }
 
 async function autoRecover(reason = "播放失败") {
@@ -2011,6 +2059,7 @@ async function startPreview(track) {
   $("#player").hidden = false;
   document.body.classList.add("player-open");
   pushHostState(true);
+  prefetchNextSource();
   audio.src = `api/preview/${encodeURIComponent(track.uid)}`;
   try {
     await audio.play();
