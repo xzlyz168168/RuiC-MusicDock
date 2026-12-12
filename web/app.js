@@ -8,6 +8,7 @@ const HISTORY_KEY = "musicdock.history";
 const HISTORY_MAX = 12;
 const PLAYLIST_KEY = "musicdock.playlists";
 const PLAYLIST_MAX = 30;
+const SHUFFLE_KEY = "musicdock.shuffle";
 let previewQueue = [];
 let previewCursor = 0;
 const failedUids = new Set();
@@ -58,6 +59,7 @@ const state = {
   recovering: false,
   recoverQueued: false,
   currentPlaylist: null,
+  shuffle: true,
   searchSource: null,
   libraryFilter: "",
   animatedRows: new Set(),
@@ -212,10 +214,17 @@ async function api(path, options = {}) {
 async function init() {
   blankTemplate = $("#blankState").cloneNode(true);
   bindGlobalEvents();
+  try {
+    const savedShuffle = localStorage.getItem(SHUFFLE_KEY);
+    if (savedShuffle !== null) state.shuffle = savedShuffle === "1";
+  } catch {
+    state.shuffle = true;
+  }
   buildSuggestions();
   renderHistory();
   renderPlaylists();
   refreshSaveButton();
+  updateShuffleButton();
   initAmbient();
   initPlaceholder();
   await Promise.all([loadSources(), loadSettings()]);
@@ -293,6 +302,11 @@ function bindGlobalEvents() {
   const playlistListBtn = $("#playlistListBtn");
   if (playlistListBtn) {
     playlistListBtn.addEventListener("click", openSavedPlaylistManager);
+  }
+
+  const playerShuffle = $("#playerShuffle");
+  if (playerShuffle) {
+    playerShuffle.addEventListener("click", toggleShuffle);
   }
 
   $("#qualitySelect").addEventListener("change", (event) => {
@@ -1782,17 +1796,59 @@ async function playTrack(track) {
 }
 
 function playPreviewQueue(tracks) {
-  previewQueue = (tracks || []).filter(Boolean);
+  const list = (tracks || []).filter(Boolean);
+  // 开了随机就整队打乱，保证一个循环里每首只播一次、顺序还每次不一样
+  previewQueue = state.shuffle ? shuffleTracks(list) : list;
   previewCursor = 0;
   swappedSongKeys.clear();
   if (previewQueue.length) startPreview(previewQueue[0]);
 }
 
 function playFromPlaylist(tracks, index) {
-  previewQueue = (tracks || []).slice(index).filter(Boolean);
+  const list = (tracks || []).filter(Boolean);
+  if (!list.length) return;
+  if (state.shuffle) {
+    // 点了具体某首：从这首开始，剩下的随机排
+    const head = list[index];
+    const rest = list.filter((_, i) => i !== index);
+    previewQueue = head ? [head, ...shuffleTracks(rest)] : shuffleTracks(list);
+  } else {
+    previewQueue = list.slice(index);
+  }
   previewCursor = 0;
   swappedSongKeys.clear();
   if (previewQueue.length) startPreview(previewQueue[0]);
+}
+
+/* 随机播放 */
+
+function shuffleTracks(list) {
+  const arr = (list || []).slice();
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function toggleShuffle() {
+  state.shuffle = !state.shuffle;
+  localStorage.setItem(SHUFFLE_KEY, state.shuffle ? "1" : "0");
+  updateShuffleButton();
+  toast(
+    state.shuffle ? "随机播放已开" : "随机播放已关",
+    state.shuffle ? "下一批队列会打乱顺序" : "按歌单原顺序播",
+    "info"
+  );
+}
+
+function updateShuffleButton() {
+  const btn = $("#playerShuffle");
+  if (!btn) return;
+  const on = !!state.shuffle;
+  btn.classList.toggle("is-on", on);
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+  btn.title = on ? "随机播放：开（点一下关闭）" : "随机播放：关（点一下打开）";
 }
 
 function skipInQueue(delta) {

@@ -993,7 +993,7 @@ body.player-open .selection-bar { bottom: 108px; }
   position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
   z-index: 44;
   display: grid;
-  grid-template-columns: 46px minmax(150px, 0.9fr) 30px 40px 30px minmax(240px, 1.4fr) auto 32px 32px;
+  grid-template-columns: 46px minmax(150px, 0.9fr) 30px 30px 40px 30px minmax(240px, 1.4fr) auto 32px 32px;
   align-items: center; gap: 14px;
   width: min(1180px, calc(100vw - 32px));
   padding: 11px 13px;
@@ -1061,6 +1061,8 @@ input[type="range"]::-moz-range-thumb {
 }
 .player .player-skip:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
 .player .player-skip svg { width: 16px; height: 16px; }
+.player .player-skip.is-on { color: var(--accent-soft); background: rgba(216, 154, 99, 0.1); }
+.player .player-skip.is-on:hover { color: var(--accent); }
 
 /* ---------- 歌词（顶部单行，可拖动） ---------- */
 
