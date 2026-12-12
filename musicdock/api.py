@@ -230,6 +230,10 @@ def create_app() -> FastAPI:
                 try:
                     async for chunk in upstream.aiter_raw():
                         yield chunk
+                except Exception:
+                    # 浏览器切歌 / 关页面时客户端直接断开，属于正常收尾，
+                    # 不该往上抛成整页 traceback（之前日志刷了 7 段）。
+                    pass
                 finally:
                     await upstream.aclose()
                     await client.aclose()
