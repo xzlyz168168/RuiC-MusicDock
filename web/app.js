@@ -17,7 +17,6 @@ const swappedSongKeys = new Set();
 // 卡死判定：播放中超过这个时间没有任何进度，就当音源坏了
 const STALL_TIMEOUT_MS = 12000;
 let stallTimer = null;
-let progressTick = { time: 0, at: 0 };
 let lastPlaylistUrl = "";
 const SOURCE_WEIGHT = {
   netease: 9,
@@ -60,6 +59,8 @@ const state = {
   recoverQueued: false,
   currentPlaylist: null,
   shuffle: true,
+  pausedByUser: false,
+  pendingResume: false,
   searchSource: null,
   libraryFilter: "",
   animatedRows: new Set(),
@@ -229,6 +230,7 @@ async function init() {
   refreshSaveButton();
   updateShuffleButton();
   bindHostBridge();
+  bindVisibilityGuard();
   initAmbient();
   initPlaceholder();
   await Promise.all([loadSources(), loadSettings()]);
@@ -436,7 +438,6 @@ function bindGlobalEvents() {
     if (state.playing) autoRecover("播放源坏了");
   });
   audio.addEventListener("timeupdate", () => {
-    progressTick = { time: audio.currentTime, at: Date.now() };
     updatePlayerProgress();
     pushHostState();
   });
@@ -1947,16 +1948,43 @@ async function autoRecover(reason = "播放失败") {
   }
 }
 
+/* 卡死看门狗（2026-12-12 重写）
+   旧写法靠 timeupdate 判断有没有进度 —— 但标签页切到后台时，Chrome 会把
+   timeupdate 一起节流掉（后台标签页的计时器被限到 1 次/分钟），于是
+   「网页在后台」被误判成「音源卡死」，看门狗就 autoRecover 把歌停掉了。
+   （主人反馈：什么也没干，就打开了一个网页，播放就停了。）
+   现在改成：直接读 audio.currentTime，自己前后对比；页面不可见时一律不判死。 */
+let stallRef = { time: 0, at: 0 };
+
 function armStallWatchdog() {
   if (stallTimer) clearTimeout(stallTimer);
-  stallTimer = setTimeout(() => {
-    const audio = $("#audio");
+  const audio = $("#audio");
+  stallRef = { time: audio ? audio.currentTime : 0, at: Date.now() };
+  const schedule = () => {
+    stallTimer = setTimeout(tick, Math.min(4000, STALL_TIMEOUT_MS));
+  };
+  const tick = () => {
+    const a = $("#audio");
     if (!state.playing || state.playing.kind !== "preview") return;
-    if (audio.paused) return;
-    if (Date.now() - progressTick.at < STALL_TIMEOUT_MS) return;
-    if (audio.currentTime > progressTick.time + 0.5) return;
-    autoRecover("播放源卡住了");
-  }, STALL_TIMEOUT_MS + 500);
+    if (!a) { schedule(); return; }
+    // 页面在后台 / 处于暂停：计时器和媒体事件都被节流，不算卡死
+    if (document.hidden || a.paused) {
+      stallRef = { time: a.currentTime, at: Date.now() };
+      schedule();
+      return;
+    }
+    if (a.currentTime > stallRef.time + 0.25) {
+      stallRef = { time: a.currentTime, at: Date.now() };
+      schedule();
+      return;
+    }
+    if (Date.now() - stallRef.at >= STALL_TIMEOUT_MS) {
+      autoRecover("播放源卡住了");
+      return;
+    }
+    schedule();
+  };
+  schedule();
 }
 
 async function startPreview(track) {
@@ -1966,7 +1994,6 @@ async function startPreview(track) {
   }
   const audio = $("#audio");
   state.playing = { ...track, kind: "preview" };
-  progressTick = { time: 0, at: Date.now() };
   armStallWatchdog();
   ambientPulse();
   resetLyrics();
@@ -1993,9 +2020,29 @@ async function startPreview(track) {
     // 源本身坏了（NotSupportedError）会同时触发 audio 的 error 事件，
     // 那条路径会自动换源 / 跳下一首，这里别再报一次错
     if (error?.name === "NotSupportedError") return;
+    // 后台标签页里 Chrome 可能拦下自动续播，等切回前台再补（见 bindVisibilityGuard）
+    if (error?.name === "NotAllowedError" && document.hidden) {
+      state.pendingResume = true;
+      return;
+    }
     toast("试听加载失败", "这个音源暂时没有可播放地址，先下载再播放也可以。", "error");
   }
   renderResults();
+}
+
+/* 切回前台时补播：后台标签页里自动续播可能被 Chrome 拦下，
+   也可能被浏览器自己暂停（标签页冻结 / 内存回收），回到前台一律补一次。 */
+function bindVisibilityGuard() {
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    const audio = $("#audio");
+    if (!state.playing || state.playing.kind !== "preview" || !audio) return;
+    if (state.pendingResume || (audio.paused && !state.pausedByUser && audio.currentTime > 0)) {
+      state.pendingResume = false;
+      audio.play().catch(() => {});
+    }
+    armStallWatchdog();
+  });
 }
 
 function playLibraryItem(item) {
@@ -2023,8 +2070,10 @@ function playLibraryItem(item) {
 function togglePlayback() {
   const audio = $("#audio");
   if (audio.paused) {
+    state.pausedByUser = false;
     audio.play().catch(() => toast("播放失败", "音频源不可用。", "error"));
   } else {
+    state.pausedByUser = true;
     audio.pause();
   }
 }
