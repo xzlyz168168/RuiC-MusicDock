@@ -14,3 +14,4 @@ downloads/
 # 本机运行副本产物（2026-12-12 加）
 .codex-rollback/
 logs-local/
+.local/
