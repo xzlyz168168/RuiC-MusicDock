@@ -191,8 +191,11 @@ function toast(title, message = "", kind = "info", timeout = 4200) {
   }, timeout);
 }
 
+// 内部地址统一走相对路径：直接开 8785/ 时解析成 /api/...，
+// 挂在工作台子路径 /musicdock/ 下时解析成 /musicdock/api/...（由工作台代理回 8785）。
 async function api(path, options = {}) {
-  const response = await fetch(path, {
+  const rel = path.startsWith("/") ? path.slice(1) : path;
+  const response = await fetch(rel, {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
@@ -879,7 +882,7 @@ function runSearch(keyword) {
 
   const keys = [...state.enabled].join(",");
   const source = new EventSource(
-    `/api/search/stream?q=${encodeURIComponent(keyword)}&sources=${encodeURIComponent(keys)}&limit=12`
+    `api/search/stream?q=${encodeURIComponent(keyword)}&sources=${encodeURIComponent(keys)}&limit=12`
   );
   state.searchSource = source;
   let received = false;
@@ -1241,7 +1244,7 @@ async function enqueueTracks(tracks) {
 }
 
 function connectEvents() {
-  const events = new EventSource("/api/events");
+  const events = new EventSource("api/events");
   events.onmessage = (event) => {
     let payload;
     try {
@@ -1554,7 +1557,7 @@ async function handleLibraryAction(event) {
   }
   if (button.dataset.lib === "cover") {
     try {
-      const response = await fetch(`/api/library/${id}/cover`);
+    const response = await fetch(`api/library/${id}/cover`);
       if (!response.ok) {
         let detail = "这首没有可用封面";
         try {
@@ -1971,7 +1974,7 @@ async function startPreview(track) {
   $("#playerBadge").textContent = "试听";
   $("#player").hidden = false;
   document.body.classList.add("player-open");
-  audio.src = `/api/preview/${encodeURIComponent(track.uid)}`;
+  audio.src = `api/preview/${encodeURIComponent(track.uid)}`;
   try {
     await audio.play();
   } catch (error) {
@@ -2003,7 +2006,7 @@ function playLibraryItem(item) {
   $("#playerBadge").textContent = item.quality === "flac" ? "本地无损" : "本地";
   $("#player").hidden = false;
   document.body.classList.add("player-open");
-  audio.src = `/api/library/${item.id}/stream`;
+  audio.src = `api/library/${item.id}/stream`;
   audio.play().catch(() => toast("播放失败", "文件可能已经被移动或删除。", "error"));
 }
 
