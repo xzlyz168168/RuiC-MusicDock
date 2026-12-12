@@ -430,6 +430,7 @@ function bindGlobalEvents() {
     $("#playerToggle").replaceChildren(icon("play"));
     document.body.classList.remove("is-playing");
     advancePreviewQueue();
+    pushHostState(true);
   });
   audio.addEventListener("error", () => {
     if (state.playing) autoRecover("播放源坏了");
@@ -1881,6 +1882,7 @@ function advancePreviewQueue() {
   }
   previewQueue = [];
   previewCursor = 0;
+  pushHostState(true);
   return false;
 }
 
@@ -1927,12 +1929,14 @@ async function autoRecover(reason = "播放失败") {
       toast(reason, "已自动播放下一首", "info");
     } else {
       toast(reason, "没有可用的播放源，也没有下一首了。", "error");
+      pushHostState(true);
     }
   } catch (error) {
     if (advancePreviewQueue()) {
       toast(reason, "已自动播放下一首", "info");
     } else {
       toast(reason, "没有可用的播放源，也没有下一首了。", "error");
+      pushHostState(true);
     }
   } finally {
     state.recovering = false;
@@ -2093,6 +2097,8 @@ function bindHostBridge() {
     pushHostState(true);
   });
   pushHostState(true);
+  // 心跳：每 1.5 秒推一次当前状态，宿主面板不会停在过期的「播放中」
+  setInterval(() => pushHostState(), 1500);
 }
 
 function closePlayer() {
